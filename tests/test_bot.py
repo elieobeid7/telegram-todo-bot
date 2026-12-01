@@ -358,16 +358,16 @@ class LazyLLM:
         if self.calls == 1:
             return "✅ Corrected the task names."
         assert "Automatic check" in messages[-1]["content"]
-        await run_tool("update_task", {"task_id": 1, "title": "Work on Alignrr"})
-        return "✅ Renamed it to Work on Alignrr."
+        await run_tool("update_task", {"task_id": 1, "title": "Work on Acme"})
+        return "✅ Renamed it to Work on Acme."
 
 
 async def test_claimed_change_without_tool_is_retried(db, user):
     await db.add_task(1, "Work on a liner")
     llm = LazyLLM()
-    reply, ex = await run_turn(db, llm, user, "alignrr not a liner", 8)
+    reply, ex = await run_turn(db, llm, user, "acme not a liner", 8)
     assert llm.calls == 2 and ex.changed
-    assert (await db.get_task(1, 1)).title == "Work on Alignrr"
+    assert (await db.get_task(1, 1)).title == "Work on Acme"
 
 
 async def test_plain_answer_is_not_retried(db, user):
