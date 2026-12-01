@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import io
 import logging
 from datetime import timedelta
@@ -27,39 +29,98 @@ MAX_VOICE_SECONDS = 10 * 60
 MAX_VOICE_BYTES = 20 * 1024 * 1024  # Telegram Bot API download limit
 
 
-class AccessMiddleware(BaseMiddleware):
-    """Only users listed in ALLOWED_USER_IDS may use the bot. While the list is
-    empty, the bot tells whoever writes to it their id, to make setup easy."""
+MAX_PASSWORD_FAILURES = 5
+LOCKOUT = timedelta(hours=1)
 
-    def __init__(self, cfg: Config):
+
+def password_tag(password: str) -> str:
+    """Fingerprint stored per unlocked user. Changing ACCESS_PASSWORD changes
+    the tag, which signs out everyone who unlocked with the old password."""
+    return hashlib.sha256(("telegram-todo-access:" + password).encode()).hexdigest()[:32]
+
+
+class AccessMiddleware(BaseMiddleware):
+    """Who may use the bot:
+    - users listed in ALLOWED_USER_IDS, always;
+    - anyone who has sent ACCESS_PASSWORD once (asked on first contact).
+    With neither configured, the bot only tells people their user id."""
+
+    def __init__(self, cfg: Config, db: Database):
         self.cfg = cfg
+        self.db = db
+        self.tag = password_tag(cfg.access_password) if cfg.access_password else ""
+
+    async def is_allowed(self, user_id: int) -> bool:
+        if user_id in self.cfg.allowed_user_ids:
+            return True
+        if not self.tag:
+            return False
+        access = await self.db.get_access(user_id)
+        return bool(access and access["auth_tag"] and hmac.compare_digest(access["auth_tag"], self.tag))
 
     async def __call__(self, handler: Callable[[TelegramObject, dict], Awaitable[Any]],
                        event: TelegramObject, data: dict) -> Any:
         user = getattr(event, "from_user", None)
         if user is None:
             return None
-        if user.id in self.cfg.allowed_user_ids:
+        if await self.is_allowed(user.id):
             return await handler(event, data)
-        if isinstance(event, Message):
-            if not self.cfg.allowed_user_ids:
-                await event.answer(
-                    "👋 This bot isn't set up yet.\n\n"
-                    f"Your Telegram user id is <code>{user.id}</code>.\n"
-                    "Add it to <code>ALLOWED_USER_IDS</code> in the bot's settings and restart it.",
-                    parse_mode=ParseMode.HTML,
-                )
-            else:
-                await event.answer("This is a private bot. You can host your own copy, it's open source.")
-        elif isinstance(event, CallbackQuery):
-            await event.answer("Not allowed", show_alert=False)
+        if isinstance(event, CallbackQuery):
+            await event.answer("Send the password first.")
+            return None
+        if not isinstance(event, Message):
+            return None
+        if event.chat.type != "private":
+            return None  # never take passwords in groups
+        if self.tag:
+            await self.check_password(event, user.id)
+        elif not self.cfg.allowed_user_ids:
+            await event.answer(
+                "👋 This bot isn't set up yet.\n\n"
+                f"Your Telegram user id is <code>{user.id}</code>.\n"
+                "Add it to <code>ALLOWED_USER_IDS</code>, or set an <code>ACCESS_PASSWORD</code>, "
+                "in the bot's settings and restart it.",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            await event.answer("This is a private bot. You can host your own copy, it's open source.")
         return None
+
+    async def check_password(self, msg: Message, user_id: int) -> None:
+        access = await self.db.get_access(user_id)
+        locked_until = access and access["locked_until"]
+        if locked_until and timeutil.from_iso_utc(locked_until) > timeutil.utcnow():
+            await msg.answer("Too many wrong attempts. Try again later.")
+            return
+
+        text = (msg.text or "").strip()
+        if not text or text.startswith("/"):
+            await msg.answer("🔒 This bot is private. Please send the access password.")
+            return
+
+        # The password should not stay in the chat history.
+        try:
+            await msg.delete()
+        except Exception:
+            pass
+
+        if hmac.compare_digest(text.encode(), self.cfg.access_password.encode()):
+            await self.db.grant_access(user_id, self.tag)
+            log.info("user %s unlocked the bot with the password", user_id)
+            await msg.answer("🔓 Access granted. Send /start to begin.")
+            return
+
+        locked = await self.db.record_failure(user_id, MAX_PASSWORD_FAILURES, timeutil.utcnow() + LOCKOUT)
+        log.warning("wrong password from user %s%s", user_id, " (locked for 1h)" if locked else "")
+        await msg.answer("Too many wrong attempts. Try again in an hour." if locked
+                         else "❌ Wrong password.")
 
 
 def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber: Transcriber | None) -> Router:
     router = Router()
-    router.message.outer_middleware(AccessMiddleware(cfg))
-    router.callback_query.outer_middleware(AccessMiddleware(cfg))
+    access = AccessMiddleware(cfg, db)
+    router.message.outer_middleware(access)
+    router.callback_query.outer_middleware(access)
 
     async def get_user(msg: Message) -> User:
         return await db.ensure_user(

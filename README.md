@@ -25,7 +25,7 @@ Bot:  • #12 Call the dentist
 - **Follows the conversation**: "remind me about those", "move the dentist one to Monday", "I finished the first two".
 - **Works without AI**: with no API key, commands, buttons, reminders and simple English phrases ("buy milk tomorrow at 5pm") still work.
 - **Anthropic (Claude) or OpenAI**, or any OpenAI-compatible server.
-- **Private**: only the Telegram users you list can use it. One SQLite file, one Docker container.
+- **Private**: new users must send a password once (or be on an id allowlist). One SQLite file, one small Docker container.
 
 ## Commands
 
@@ -65,7 +65,7 @@ cd telegram-todo-bot
 cp .env.example .env
 ```
 
-Edit `.env`: set `TELEGRAM_BOT_TOKEN`, your API key(s) and `DEFAULT_TIMEZONE` (e.g. `Europe/London`). Leave `ALLOWED_USER_IDS` empty for now.
+Edit `.env`: set `TELEGRAM_BOT_TOKEN`, your API key(s), `DEFAULT_TIMEZONE` (e.g. `Europe/London`) and an `ACCESS_PASSWORD` (generate one with `openssl rand -base64 18`).
 
 ### 4. Run
 
@@ -73,13 +73,14 @@ Edit `.env`: set `TELEGRAM_BOT_TOKEN`, your API key(s) and `DEFAULT_TIMEZONE` (e
 docker compose up -d --build
 ```
 
-Send any message to your bot. It replies with your Telegram user id. Put that id in `ALLOWED_USER_IDS` in `.env` (comma-separate several ids), then restart:
+Open your bot in Telegram and send the password. The bot deletes that message and unlocks your account for good. Then send `/start`.
 
-```bash
-docker compose up -d
-```
+### Access control
 
-Send `/start`, and you're set.
+- **Password** (`ACCESS_PASSWORD`): anyone who writes to the bot is asked for it once, in a private chat. Give it to the people you want to share the bot with. Five wrong tries lock that user out for an hour. Changing the password signs out everyone who unlocked with the old one.
+- **Allowlist** (`ALLOWED_USER_IDS`): Telegram user ids that never need the password. If you set neither option, the bot only replies with the sender's user id, which helps you fill in the list.
+
+Everyone who has access gets their own separate task list.
 
 ## Deployment
 
@@ -125,7 +126,8 @@ All settings are environment variables; see [`.env.example`](.env.example) for t
 | Variable | Default | Notes |
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | (required) | From @BotFather |
-| `ALLOWED_USER_IDS` | empty | Comma-separated Telegram user ids |
+| `ACCESS_PASSWORD` | empty | Asked once from every new user |
+| `ALLOWED_USER_IDS` | empty | Telegram user ids that skip the password |
 | `LLM_PROVIDER` | `auto` | `auto`, `anthropic`, `openai` or `none` |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | `claude-haiku-5-5` is cheaper and fine for most lists |
 | `ANTHROPIC_EFFORT` | `low` | `low`, `medium`, `high` |

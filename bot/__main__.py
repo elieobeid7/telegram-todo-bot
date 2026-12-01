@@ -62,8 +62,11 @@ async def main() -> None:
     log.info("AI: %s | voice: %s | allowed users: %d | mode: %s",
              cfg.llm_provider, "on" if transcriber and llm else "off",
              len(cfg.allowed_user_ids), "webhook" if cfg.webhook_url else "polling")
-    if not cfg.allowed_user_ids:
-        log.warning("ALLOWED_USER_IDS is empty: the bot will only reply with the sender's user id")
+    if cfg.access_password:
+        log.info("new users must send ACCESS_PASSWORD once")
+    elif not cfg.allowed_user_ids:
+        log.warning("neither ALLOWED_USER_IDS nor ACCESS_PASSWORD is set: "
+                    "the bot will only reply with the sender's user id")
 
     bot = Bot(cfg.telegram_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()

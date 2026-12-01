@@ -53,6 +53,13 @@ CREATE TABLE IF NOT EXISTS history (
     created_at TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_history_user ON history(user_id, id);
+
+CREATE TABLE IF NOT EXISTS access (
+    user_id      INTEGER PRIMARY KEY,
+    auth_tag     TEXT,                             -- fingerprint of the password used
+    failures     INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT                              -- UTC ISO
+);
 """
 
 
@@ -327,6 +334,41 @@ class Database:
     async def mark_reminder_sent(self, reminder_id: int) -> None:
         await self.c.execute("UPDATE reminders SET sent = 1 WHERE id = ?", (reminder_id,))
         await self.c.commit()
+
+    # ---- access (password) -------------------------------------------------
+
+    async def get_access(self, user_id: int) -> dict | None:
+        cur = await self.c.execute(
+            "SELECT auth_tag, failures, locked_until FROM access WHERE user_id = ?", (user_id,)
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def grant_access(self, user_id: int, auth_tag: str) -> None:
+        await self.c.execute(
+            "INSERT INTO access (user_id, auth_tag, failures, locked_until) VALUES (?, ?, 0, NULL) "
+            "ON CONFLICT(user_id) DO UPDATE SET auth_tag = excluded.auth_tag, failures = 0, locked_until = NULL",
+            (user_id, auth_tag),
+        )
+        await self.c.commit()
+
+    async def record_failure(self, user_id: int, max_failures: int, lock_until: datetime) -> bool:
+        """Count a wrong password. Returns True when the user is now locked."""
+        await self.c.execute(
+            "INSERT INTO access (user_id, failures) VALUES (?, 1) "
+            "ON CONFLICT(user_id) DO UPDATE SET failures = failures + 1",
+            (user_id,),
+        )
+        cur = await self.c.execute("SELECT failures FROM access WHERE user_id = ?", (user_id,))
+        failures = (await cur.fetchone())["failures"]
+        locked = failures >= max_failures
+        if locked:
+            await self.c.execute(
+                "UPDATE access SET failures = 0, locked_until = ? WHERE user_id = ?",
+                (timeutil.to_iso_utc(lock_until), user_id),
+            )
+        await self.c.commit()
+        return locked
 
     # ---- conversation history ---------------------------------------------
 

@@ -47,6 +47,7 @@ def _int_set(raw: str) -> frozenset[int]:
 class Config:
     telegram_token: str
     allowed_user_ids: frozenset[int]
+    access_password: str
     llm_provider: str  # "anthropic" | "openai" | "none"
     anthropic_api_key: str
     anthropic_model: str
@@ -113,10 +114,15 @@ def load_config() -> Config:
     if webhook_url and not webhook_secret:
         raise ConfigError("WEBHOOK_URL is set, so WEBHOOK_SECRET is required too")
 
+    password = _get("ACCESS_PASSWORD")
+    if password and len(password) < 8:
+        log.warning("ACCESS_PASSWORD is shorter than 8 characters; use a longer one")
+
     openai_base = _get("OPENAI_BASE_URL")
     return Config(
         telegram_token=token,
         allowed_user_ids=_int_set(_get("ALLOWED_USER_IDS")),
+        access_password=os.environ.get("ACCESS_PASSWORD", "").strip(),
         llm_provider=provider,
         anthropic_api_key=anthropic_key,
         anthropic_model=_get("ANTHROPIC_MODEL", "claude-opus-5-5"),

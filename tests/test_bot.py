@@ -168,3 +168,79 @@ def test_split_message():
 def test_parser_ignores_weekday_lookalikes():
     (t,) = parse_tasks("buy sun cream", NOW)
     assert t.due_date is None
+
+
+# ---- password access ----------------------------------------------------------
+
+class FakeMsg:
+    def __init__(self, text, uid=42):
+        self.text = text
+        self.from_user = type("U", (), {"id": uid})()
+        self.chat = type("C", (), {"type": "private", "id": uid})()
+        self.answers, self.deleted = [], False
+
+    async def answer(self, text, **kw):
+        self.answers.append(text)
+
+    async def delete(self):
+        self.deleted = True
+
+
+def _cfg(monkeypatch, password="correct horse battery", allowed=""):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("ACCESS_PASSWORD", password)
+    monkeypatch.setenv("ALLOWED_USER_IDS", allowed)
+    for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    return load_config()
+
+
+async def _send(mw, msg):
+    calls = []
+
+    async def handler(event, data):
+        calls.append(event)
+
+    await mw(handler, msg, {})
+    return calls
+
+
+async def test_password_flow(monkeypatch, db):
+    from bot import handlers
+
+    monkeypatch.setattr(handlers, "Message", FakeMsg)  # let the middleware treat FakeMsg as a message
+    mw = handlers.AccessMiddleware(_cfg(monkeypatch), db)
+
+    m = FakeMsg("hello")
+    assert await _send(mw, m) == [] and "Wrong password" in m.answers[0] and m.deleted
+
+    m = FakeMsg("correct horse battery")
+    assert await _send(mw, m) == [] and "Access granted" in m.answers[0] and m.deleted
+
+    m = FakeMsg("buy milk")
+    assert await _send(mw, m) == [m]  # now passes through
+
+    # changing the password signs the user out
+    mw2 = handlers.AccessMiddleware(_cfg(monkeypatch, password="a brand new secret"), db)
+    assert await _send(mw2, FakeMsg("buy milk")) == []
+
+
+async def test_password_lockout(monkeypatch, db):
+    from bot import handlers
+
+    monkeypatch.setattr(handlers, "Message", FakeMsg)
+    mw = handlers.AccessMiddleware(_cfg(monkeypatch), db)
+    for _ in range(handlers.MAX_PASSWORD_FAILURES):
+        await _send(mw, FakeMsg("guess"))
+    m = FakeMsg("correct horse battery")
+    await _send(mw, m)
+    assert "Too many" in m.answers[0]  # even the right password is refused while locked
+
+
+async def test_allowlist_skips_password(monkeypatch, db):
+    from bot import handlers
+
+    monkeypatch.setattr(handlers, "Message", FakeMsg)
+    mw = handlers.AccessMiddleware(_cfg(monkeypatch, allowed="42"), db)
+    m = FakeMsg("buy milk")
+    assert await _send(mw, m) == [m]
