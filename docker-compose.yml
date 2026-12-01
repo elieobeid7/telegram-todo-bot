@@ -1,0 +1,14 @@
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - todo-data:/data
+    # Only needed in webhook mode (WEBHOOK_URL set). Put a reverse proxy with
+    # HTTPS in front of it; Telegram only delivers webhooks over HTTPS.
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+
+volumes:
+  todo-data:

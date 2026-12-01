@@ -1,0 +1,75 @@
+"""One conversational turn: user text in, assistant reply out, with tool calls
+against the task database in between."""
+
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+
+from . import timeutil
+from .db import Database, User
+from .llm import LLMProvider
+from .llm.tools import TOOLS, ToolExecutor
+
+log = logging.getLogger(__name__)
+
+# Kept byte-identical between requests so it can be prompt-cached; the
+# current date/time goes into the user message instead.
+SYSTEM_PROMPT = """\
+You are a personal to-do assistant inside Telegram. The user sends you text or \
+transcribed voice notes. Turn what they say into tasks, answer questions about \
+their tasks, and schedule reminders, using the tools.
+
+How to work:
+- A message that lists several things to do becomes several tasks. Give each a \
+short, clear title in the user's language, keep useful details in notes.
+- Resolve relative dates ("today", "tomorrow", "Friday", "next week", "in 2 hours") \
+against the current local date and time given at the top of each message. Only set \
+due_date when the user gave or clearly implied a day; never invent one.
+- When the user refers to tasks indirectly ("those", "the first two", "the dentist \
+one"), use the conversation so far (task ids appear as #id) or call list_tasks to \
+find them. Never guess ids.
+- Reminders need a time. If the user asks to be reminded without a time: use their \
+default reminder time on that day if it is still in the future, otherwise pick the \
+next full hour at least 30 minutes from now. Say which time you chose.
+- To answer "what's for today/tomorrow/this week", call list_tasks; don't answer \
+from memory.
+- Only delete tasks when the user clearly says delete/remove. "Done", "finished", \
+"did it" means complete_tasks.
+- If the message is not about tasks (a greeting, a question about you), answer \
+briefly and mention what you can do.
+
+Replying:
+- Reply in the user's language, short and plain, suitable for a phone screen. No \
+markdown headings, no tables, no bold. Plain lines starting with "• " for lists.
+- Always mention task ids as #id when you list, add or change tasks, with the day \
+and time if set, e.g. "• #12 Call the dentist (Fri 14:00)".
+- After changes, confirm exactly what you did in one or two lines.
+"""
+
+
+def _context_header(user: User) -> str:
+    now = timeutil.local_now(user.timezone)
+    tomorrow = now.date() + timedelta(days=1)
+    return (
+        f"[Now: {now:%A %Y-%m-%d %H:%M} ({user.timezone}). "
+        f"Tomorrow is {tomorrow:%A %Y-%m-%d}. "
+        f"Default reminder time: {user.remind_time}.]"
+    )
+
+
+async def run_turn(db: Database, llm: LLMProvider, user: User, text: str, history_turns: int) -> tuple[str, bool]:
+    """Returns (reply, tasks_changed)."""
+    history = await db.recent_history(user.id, history_turns)
+    executor = ToolExecutor(db, user)
+    messages = [*history, {"role": "user", "content": f"{_context_header(user)}\n{text}"}]
+
+    reply = await llm.run(SYSTEM_PROMPT, messages, TOOLS, executor.run)
+
+    await db.add_history(user.id, "user", text)
+    stored = reply
+    if executor.touched:
+        # lets the next turn resolve "those" even if the reply didn't list ids
+        stored += "\n[tasks involved: " + " ".join(f"#{i}" for i in executor.touched) + "]"
+    await db.add_history(user.id, "assistant", stored)
+    return reply, executor.changed

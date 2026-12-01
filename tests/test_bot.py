@@ -1,0 +1,170 @@
+import json
+from datetime import datetime, timedelta
+
+import pytest
+
+from bot import render, timeutil
+from bot.agent import run_turn
+from bot.config import load_config
+from bot.db import Database
+from bot.llm.tools import TOOLS, ToolExecutor
+from bot.simple_parser import parse_tasks
+
+TZ = "Asia/Dubai"
+NOW = datetime(2026, 12, 1, 10, 0)  # a Tuesday
+
+
+# ---- rule-based parser ------------------------------------------------------
+
+def test_parser_splits_and_dates():
+    tasks = parse_tasks("buy milk tomorrow at 5pm\ncall mom friday 18:30; pay rent on 2026-12-05", NOW)
+    assert [(t.title, t.due_date, t.due_time) for t in tasks] == [
+        ("Buy milk", "2026-12-02", "17:00"),
+        ("Call mom", "2026-12-04", "18:30"),
+        ("Pay rent", "2026-12-05", None),
+    ]
+
+
+def test_parser_reminder_and_bare_numbers():
+    (t,) = parse_tasks("remind me to send the invoice today at 15:00", NOW)
+    assert t.title == "Send the invoice" and t.remind_at == datetime(2026, 12, 1, 15, 0)
+    (t,) = parse_tasks("buy 2 apples", NOW)
+    assert (t.title, t.due_date, t.due_time) == ("Buy 2 apples", None, None)
+
+
+def test_parser_time_only_rolls_to_tomorrow_when_past():
+    (t,) = parse_tasks("gym at 08:00", NOW)
+    assert t.due_date == "2026-12-02"
+
+
+def test_parser_in_hours():
+    (t,) = parse_tasks("check oven in 2 hours", NOW)
+    assert (t.due_date, t.due_time) == ("2026-12-01", "12:00")
+
+
+# ---- config -----------------------------------------------------------------
+
+def test_config_runs_without_ai_keys(monkeypatch):
+    for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "LLM_PROVIDER", "TRANSCRIBE_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
+    cfg = load_config()
+    assert cfg.llm_provider == "none" and not cfg.ai_enabled and not cfg.voice_enabled
+
+
+def test_config_auto_picks_available_key(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")  # key missing -> falls back to none, no crash
+    assert load_config().llm_provider == "none"
+    monkeypatch.setenv("LLM_PROVIDER", "auto")
+    cfg = load_config()
+    assert cfg.llm_provider == "openai" and cfg.voice_enabled
+
+
+# ---- database + tools -------------------------------------------------------
+
+@pytest.fixture
+async def db():
+    d = Database(":memory:")
+    await d.connect()
+    yield d
+    await d.close()
+
+
+@pytest.fixture
+async def user(db):
+    return await db.ensure_user(1, 1, TZ, "08:00", "09:00")
+
+
+async def test_tools_add_list_remind_complete(db, user):
+    ex = ToolExecutor(db, user)
+    today = timeutil.local_now(TZ).date()
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    out, err = await ex.run("add_tasks", {"tasks": [
+        {"title": "Call dentist", "due_date": today.isoformat()},
+        {"title": "Buy milk", "due_date": tomorrow, "due_time": "17:00", "priority": "high"},
+    ]})
+    assert not err
+    ids = [t["id"] for t in json.loads(out)["created"]]
+
+    out, _ = await ex.run("list_tasks", {"scope": "today"})
+    assert [t["title"] for t in json.loads(out)["tasks"]] == ["Call dentist"]
+    out, _ = await ex.run("list_tasks", {"scope": "tomorrow"})
+    assert [t["title"] for t in json.loads(out)["tasks"]] == ["Buy milk"]
+
+    when = (timeutil.local_now(TZ) + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+    out, err = await ex.run("set_reminders", {"reminders": [{"task_id": i, "remind_at": when} for i in ids]})
+    assert not err and len(json.loads(out)["scheduled"]) == 2
+
+    out, err = await ex.run("complete_tasks", {"task_ids": [ids[0], 999]})
+    assert json.loads(out) == {"ok": [ids[0]], "not_found": [999]}
+    task = await db.get_task(1, ids[0])
+    assert task.status == "done" and task.reminders == []  # reminders cleared on completion
+    assert ex.touched == ids
+
+
+async def test_tools_reject_bad_input(db, user):
+    ex = ToolExecutor(db, user)
+    _, err = await ex.run("add_tasks", {"tasks": [{"title": "x", "due_date": "next friday"}]})
+    assert err
+    _, err = await ex.run("set_reminders", {"reminders": [{"task_id": 1, "remind_at": "2000-01-01 10:00"}]})
+    assert err
+    _, err = await ex.run("nope", {})
+    assert err
+    assert await db.list_tasks(1, status=None) == []  # nothing half-created
+
+
+async def test_users_are_isolated(db, user):
+    await db.ensure_user(2, 2, TZ, "08:00", "09:00")
+    tid = await db.add_task(1, "mine")
+    assert await db.get_task(2, tid) is None
+    assert not await db.complete_task(2, tid)
+
+
+def test_tool_schemas_are_valid_json_schema_objects():
+    for t in TOOLS:
+        assert t["parameters"]["type"] == "object" and t["name"] and t["description"]
+
+
+# ---- agent loop with a fake model ------------------------------------------
+
+class FakeLLM:
+    def __init__(self):
+        self.seen = None
+
+    async def run(self, system, messages, tools, run_tool):
+        self.seen = messages
+        await run_tool("add_tasks", {"tasks": [{"title": "Water plants"}]})
+        return "Added #1 Water plants"
+
+
+async def test_run_turn_records_history_with_ids(db, user):
+    llm = FakeLLM()
+    reply, changed = await run_turn(db, llm, user, "water the plants", 8)
+    assert reply == "Added #1 Water plants" and changed
+    assert "[Now:" in llm.seen[-1]["content"]
+    hist = await db.recent_history(1, 8)
+    assert hist[0] == {"role": "user", "content": "water the plants"}
+    assert hist[1]["content"].endswith("[tasks involved: #1]")
+
+
+# ---- rendering ----------------------------------------------------------------
+
+async def test_render_escapes_html(db, user):
+    tid = await db.add_task(1, "<b>evil</b> & co")
+    tasks = await db.list_tasks(1)
+    text = render.task_list("All", tasks, timeutil.local_now(TZ).date(), TZ, "")
+    assert "&lt;b&gt;evil&lt;/b&gt; &amp; co" in text and f"#{tid}" in text
+    assert render.done_buttons(tasks).inline_keyboard[0][0].callback_data == f"done:{tid}"
+
+
+def test_split_message():
+    chunks = render.split_message("a" * 5000 + "\nb", 4000)
+    assert all(len(c) <= 4000 for c in chunks) and "".join(chunks).replace("\n", "") == "a" * 5000 + "b"
+
+
+def test_parser_ignores_weekday_lookalikes():
+    (t,) = parse_tasks("buy sun cream", NOW)
+    assert t.due_date is None
