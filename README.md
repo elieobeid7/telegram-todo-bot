@@ -38,14 +38,15 @@ Bot:  • #12 Call the dentist
 | `/all` | Every open task |
 | `/someday` | Tasks without a date |
 | `/add <text>` | Add tasks with the simple parser (no AI) |
-| `/clear <what>` | Delete tasks after a Yes/Cancel confirmation, then wipe the chat. `<what>` is `today`, `tomorrow`, `week`, `overdue`, `done`, `all`, a weekday, a date (`2026-12-24`) or task numbers (`12 13`). `/clear chat` only wipes the screen. Same as `/delete` and `/remove` |
+| `/delete <what>` | Delete tasks after a Yes/Cancel confirmation. `<what>` is `today`, `tomorrow`, `week`, `overdue`, `done`, `all`, a weekday, a date (`2026-12-24`) or task numbers (`12 13`). Same as `/remove` |
+| `/clear <what>` | Same as `/delete`, and also wipes the chat. `/clear chat` only wipes the screen |
 | `/settings` | Show settings |
 | `/tz <Area/City>` | Set your timezone, e.g. `/tz Europe/Berlin` |
 | `/digest 08:00` or `/digest off` | Morning summary time |
 | `/remindtime 09:00` | Default time for reminders without a time |
 | `/forget` | Clear the conversation memory (tasks stay) |
 
-With an AI key, everything above also works by voice or plain text: "show me this week", "delete tomorrow's tasks", "clear the chat", "set my morning summary to 7". Deleting always asks for confirmation first.
+With an AI key, everything above also works by voice or plain text: "show me this week", "delete tomorrow's tasks" (deletes), "clear today" (deletes and wipes the chat), "clear the chat", "set my morning summary to 7". Deleting always asks for confirmation first.
 
 Telegram only lets bots delete messages younger than 48 hours, so older messages stay on screen after a clear.
 

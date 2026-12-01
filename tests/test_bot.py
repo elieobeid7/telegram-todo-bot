@@ -287,7 +287,9 @@ async def test_clear_tool_only_asks_for_confirmation(db, user):
     ex = ToolExecutor(db, user)
     out, err = await ex.run("clear_tasks", {"scope": "today"})
     assert not err and json.loads(out)["matched"] == 1
-    assert ex.actions[0]["type"] == "confirm_clear"
+    assert ex.actions[0]["type"] == "confirm_delete" and ex.actions[0]["wipe"] is False
+    await ex.run("clear_tasks", {"scope": "today", "wipe_chat": True})
+    assert ex.actions[1]["wipe"] is True
     assert len(await db.list_tasks(1)) == 1  # nothing deleted before the user taps Yes
 
 

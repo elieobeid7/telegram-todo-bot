@@ -31,6 +31,7 @@ COMMANDS = [
     BotCommand(command="all", description="All open tasks"),
     BotCommand(command="someday", description="Tasks without a date"),
     BotCommand(command="add", description="Add tasks without AI"),
+    BotCommand(command="delete", description="Delete tasks"),
     BotCommand(command="clear", description="Delete tasks and wipe the chat"),
     BotCommand(command="settings", description="Timezone, summary, reminders"),
     BotCommand(command="forget", description="Clear conversation memory"),

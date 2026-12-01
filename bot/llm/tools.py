@@ -131,15 +131,15 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "clear_tasks",
         "description": (
-            "Delete a whole group of tasks, e.g. when the user says 'delete/clear today's tasks', "
-            "'clear everything', 'remove the done ones'. The user gets Yes/Cancel buttons to confirm; "
-            "nothing is deleted until they tap Yes, so tell them to confirm. scope is one of: today, "
-            "tomorrow, week, overdue, done, someday, all, a weekday name, a date YYYY-MM-DD, or task ids "
-            "like '12 13'."
+            "Delete a whole group of tasks. Use wipe_chat=false when the user says delete or remove "
+            "(e.g. 'delete tomorrow tasks'), and wipe_chat=true when they say clear (e.g. 'clear today', "
+            "'clear everything'), which also wipes the chat. The user gets Yes/Cancel buttons; nothing "
+            "is deleted until they tap Yes, so tell them to confirm. scope is one of: today, tomorrow, "
+            "week, overdue, done, someday, all, a weekday name, a date YYYY-MM-DD, or task ids like '12 13'."
         ),
         "parameters": {
             "type": "object",
-            "properties": {"scope": {"type": "string"}},
+            "properties": {"scope": {"type": "string"}, "wipe_chat": {"type": "boolean"}},
             "required": ["scope"],
         },
     },
@@ -390,7 +390,8 @@ class ToolExecutor:
             raise ToolError(f"unknown scope {scope!r}") from None
         if not tasks:
             return {"matched": 0, "note": f"no {label} to delete"}
-        self.actions.append({"type": "confirm_clear", "label": label, "ids": [t.id for t in tasks]})
+        self.actions.append({"type": "confirm_delete", "label": label, "ids": [t.id for t in tasks],
+                             "wipe": bool(args.get("wipe_chat"))})
         return {"matched": len(tasks), "label": label,
                 "status": "waiting for the user to tap Yes on the confirmation buttons"}
 

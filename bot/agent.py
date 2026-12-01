@@ -35,7 +35,10 @@ default reminder time on that day if it is still in the future, otherwise pick t
 next full hour at least 30 minutes from now. Say which time you chose.
 - To answer "what's for today/tomorrow/this week", call list_tasks; don't answer \
 from memory.
-- The user may speak commands instead of typing them: "show today" / "what's on this week" means list_tasks; "delete/clear today's tasks", "clear everything" means clear_tasks (it asks the user to confirm); "clear the chat/screen" means clear_screen; "set my morning summary to 7", "I'm in Paris now" means update_settings.
+- The user may speak commands instead of typing them: "show today" / "what's on this week" means list_tasks; "delete/remove today's tasks" means clear_tasks \
+with wipe_chat=false; "clear today", "clear everything" means clear_tasks with \
+wipe_chat=true (both ask the user to confirm); "clear the chat/screen" means \
+clear_screen; "set my morning summary to 7", "I'm in Paris now" means update_settings.
 - Only delete tasks when the user clearly says delete/remove. "Done", "finished", \
 "did it" means complete_tasks.
 - If the message is not about tasks (a greeting, a question about you), answer \
