@@ -6,6 +6,8 @@ import hashlib
 import hmac
 import io
 import logging
+import re
+import unicodedata
 from datetime import timedelta
 from html import escape
 from typing import Any, Awaitable, Callable
@@ -31,6 +33,19 @@ MAX_VOICE_BYTES = 20 * 1024 * 1024  # Telegram Bot API download limit
 
 MAX_PASSWORD_FAILURES = 5
 LOCKOUT = timedelta(hours=1)
+
+
+_DASHES = re.compile("[‐-―−﹘﹣－]")
+_INVISIBLE = re.compile("[​-‏⁠﻿­]")
+
+
+def normalize_password(text: str) -> str:
+    """Undo what phone keyboards do to typed text: smart dashes, full-width
+    characters, invisible joiners, surrounding spaces."""
+    text = unicodedata.normalize("NFKC", text)
+    text = _DASHES.sub("-", text)
+    text = _INVISIBLE.sub("", text)
+    return text.strip()
 
 
 def password_tag(password: str) -> str:
@@ -94,7 +109,9 @@ class AccessMiddleware(BaseMiddleware):
             return
 
         text = (msg.text or "").strip()
-        password_ok = bool(text) and hmac.compare_digest(text.encode(), self.cfg.access_password.encode())
+        attempt = normalize_password(text)
+        password_ok = bool(attempt) and hmac.compare_digest(
+            attempt.encode(), normalize_password(self.cfg.access_password).encode())
         if not password_ok and (access is None or not text or text.startswith("/")):
             # first contact, or a command/voice: ask, don't count it as a wrong try
             if access is None:
@@ -115,7 +132,10 @@ class AccessMiddleware(BaseMiddleware):
             return
 
         locked = await self.db.record_failure(user_id, MAX_PASSWORD_FAILURES, timeutil.utcnow() + LOCKOUT)
-        log.warning("wrong password from user %s%s", user_id, " (locked for 1h)" if locked else "")
+        # never log the attempt itself, only its shape, to help diagnose typos
+        log.warning("wrong password from user %s (length %d, expected %d, non-ascii: %s)%s",
+                    user_id, len(attempt), len(normalize_password(self.cfg.access_password)),
+                    any(ord(ch) > 127 for ch in attempt), " (locked for 1h)" if locked else "")
         await msg.answer("Too many wrong attempts. Try again in an hour." if locked
                          else "❌ Wrong password.")
 

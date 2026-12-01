@@ -247,3 +247,11 @@ async def test_allowlist_skips_password(monkeypatch, db):
     mw = handlers.AccessMiddleware(_cfg(monkeypatch, allowed="42"), db)
     m = FakeMsg("buy milk")
     assert await _send(mw, m) == [m]
+
+
+def test_password_normalization_handles_phone_keyboards():
+    from bot.handlers import normalize_password
+
+    assert normalize_password(" abc–123​ ") == "abc-123"  # en dash, zero-width space
+    assert normalize_password("abc—123") == "abc-123"  # em dash
+    assert normalize_password("ａｂｃ-123") == "abc-123"  # full-width letters
