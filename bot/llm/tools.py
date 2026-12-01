@@ -431,6 +431,7 @@ class ToolExecutor:
         if not fields:
             raise ToolError("nothing to change")
         await self.db.update_user(self.user.id, **fields)
+        self.changed = True
         for k, v in fields.items():
             if hasattr(self.user, k):
                 setattr(self.user, k, v)

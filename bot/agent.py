@@ -4,6 +4,7 @@ against the task database in between."""
 from __future__ import annotations
 
 import logging
+import re
 from datetime import timedelta
 
 from . import timeutil
@@ -26,6 +27,12 @@ short, clear title in the user's language, keep useful details in notes.
 - Resolve relative dates ("today", "tomorrow", "Friday", "next week", "in 2 hours") \
 against the current local date and time given at the top of each message. Only set \
 due_date when the user gave or clearly implied a day; never invent one.
+- Corrections such as "X not Y", "it's X, not Y" or "I meant X" (often fixing a \
+voice transcription) mean: find the task whose title contains Y (or sounds like \
+it) and rename it with update_task, replacing only that word or phrase.
+- Never say you added, changed, corrected, moved, completed or deleted anything \
+unless a tool call in this turn actually did it and succeeded. If a tool returns \
+an error, say so.
 - Never create a task that already exists. When the user wants to be reminded about, change, move, or complete something they already have ("remind me about the dentist", "move the report to Monday", "I bought the milk"), find that task (ids from the conversation, or list_tasks) and use set_reminders / update_task / complete_tasks on it. Use add_tasks only for things that are not on the list yet.
 - The user sees tasks numbered per day: "today 2" is the 2nd task in today's \
 list, "tomorrow 1" the 1st one tomorrow. A bare number means today, unless the \
@@ -66,6 +73,13 @@ their emoji, day and number, e.g. "✨ Added 🍔 Buy burgers (today 3)".
 """
 
 
+_CLAIMS_CHANGE = re.compile(
+    r"\b(added|corrected|fixed|updated|renamed|changed|moved|deleted|removed|completed|"
+    r"marked|scheduled|rescheduled|reminded|cancel+ed)\b|✨|✅",
+    re.I,
+)
+
+
 def _context_header(user: User) -> str:
     now = timeutil.local_now(user.timezone)
     tomorrow = now.date() + timedelta(days=1)
@@ -85,6 +99,19 @@ async def run_turn(db: Database, llm: LLMProvider, user: User, text: str,
     messages = [*history, {"role": "user", "content": f"{_context_header(user)}\n{text}"}]
 
     reply = await llm.run(SYSTEM_PROMPT, messages, TOOLS, executor.run)
+
+    # Small models sometimes describe a change without calling any tool. If the
+    # reply claims a change but nothing happened, send the model back once.
+    if not executor.changed and not executor.actions and _CLAIMS_CHANGE.search(reply):
+        log.info("reply claims a change but no tool ran; asking the model to act")
+        retry = [*messages,
+                 {"role": "assistant", "content": reply},
+                 {"role": "user", "content": (
+                     "[Automatic check, not from the user: your last reply says you changed "
+                     "something, but no tool was called, so nothing changed. If the user asked "
+                     "for a change, make it now with the tools, then confirm. If they didn't, "
+                     "answer again without claiming any change.]")}]
+        reply = await llm.run(SYSTEM_PROMPT, retry, TOOLS, executor.run)
 
     await db.add_history(user.id, "user", text)
     stored = reply

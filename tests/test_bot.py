@@ -345,3 +345,38 @@ async def test_emoji_guess_and_ai_choice(db, user):
     created = json.loads(out)["created"]
     assert not err and created[0]["emoji"] == "🥗" and created[1]["emoji"] == "🦷"
     assert created[0]["day"] == "someday" and created[0]["number"] == 1
+
+
+class LazyLLM:
+    """Claims a change without calling a tool the first time, acts when re-asked."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def run(self, system, messages, tools, run_tool):
+        self.calls += 1
+        if self.calls == 1:
+            return "✅ Corrected the task names."
+        assert "Automatic check" in messages[-1]["content"]
+        await run_tool("update_task", {"task_id": 1, "title": "Work on Alignrr"})
+        return "✅ Renamed it to Work on Alignrr."
+
+
+async def test_claimed_change_without_tool_is_retried(db, user):
+    await db.add_task(1, "Work on a liner")
+    llm = LazyLLM()
+    reply, ex = await run_turn(db, llm, user, "alignrr not a liner", 8)
+    assert llm.calls == 2 and ex.changed
+    assert (await db.get_task(1, 1)).title == "Work on Alignrr"
+
+
+async def test_plain_answer_is_not_retried(db, user):
+    class Talker:
+        calls = 0
+
+        async def run(self, system, messages, tools, run_tool):
+            Talker.calls += 1
+            return "📅 Today you have nothing planned."
+
+    await run_turn(db, Talker(), user, "what's today?", 8)
+    assert Talker.calls == 1
