@@ -10,7 +10,8 @@ from aiogram import Bot
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramForbiddenError
 
-from . import render, timeutil
+from . import render, timeutil, views
+from .emoji import guess as guess_emoji
 from .db import Database
 
 log = logging.getLogger(__name__)
@@ -25,8 +26,11 @@ async def send_due_reminders(bot: Bot, db: Database) -> int:
             await db.mark_reminder_sent(r["reminder_id"])
             continue
         try:
+            today = timeutil.local_now(r["timezone"]).date()
             await bot.send_message(
-                r["chat_id"], f"⏰ <b>Reminder</b>\n<code>#{r['task_id']}</code> {escape(r['title'])}",
+                r["chat_id"],
+                render.reminder_text(r["emoji"] or guess_emoji(r["title"]), r["title"],
+                                     r["due_date"], r["due_time"], today),
                 parse_mode=ParseMode.HTML, reply_markup=render.reminder_buttons(r["task_id"]),
             )
             sent += 1
@@ -52,10 +56,14 @@ async def send_digests(bot: Bot, db: Database) -> int:
             continue
         # mark first so a send error can't cause a burst of repeats
         await db.update_user(user.id, last_digest_date=today.isoformat())
-        tasks = await db.list_tasks(user.id, date_from=today, date_to=today, include_overdue_before=today)
-        if not tasks:
+        group = await views.group_for(db, user.id, today, today)
+        if not group.tasks:
             continue
-        text = render.task_list(f"Good morning! Today, {now:%a %d %b}", tasks, today, user.timezone, "")
+        n = len(group.tasks)
+        text = (f"☀️ <b>Good morning!</b> You have {n} thing{'s' if n != 1 else ''} on today.\n\n"
+                + render.grouped([group], today, user.timezone, "")
+                + "\n\n💪 Have a great day!")
+        tasks = group.tasks
         try:
             await bot.send_message(user.chat_id, text, parse_mode=ParseMode.HTML,
                                    reply_markup=render.done_buttons(tasks))

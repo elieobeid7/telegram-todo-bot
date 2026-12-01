@@ -11,6 +11,8 @@ from typing import Any
 
 from .. import timeutil
 from ..db import Database, User
+from ..emoji import clean as emoji_clean
+from ..views import numbers_for
 
 _PRIORITY = {"high": 1, "normal": 2, "low": 3}
 
@@ -30,6 +32,7 @@ TOOLS: list[dict[str, Any]] = [
                         "type": "object",
                         "properties": {
                             "title": {"type": "string", "description": "Short imperative title, e.g. 'Call the dentist'"},
+                            "emoji": {"type": "string", "description": "One emoji that fits the task, e.g. 🍔 burger, 👥 meeting, 🦷 dentist, 💪 gym, 🛒 shopping, 📞 call"},
                             "due_date": {"type": "string", "description": "YYYY-MM-DD, omit if no day was given"},
                             "due_time": {"type": "string", "description": "HH:MM 24h, only if a time was given"},
                             "priority": {"type": "string", "enum": ["high", "normal", "low"]},
@@ -47,7 +50,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "list_tasks",
         "description": (
             "List tasks. Use scope for common views, or date_from/date_to (YYYY-MM-DD) for a custom range. "
-            "'today' also includes overdue open tasks."
+            "'today' also includes overdue open tasks. Each task has an internal 'id' (use it in tool calls, "
+            "never show it) and the 'day' + 'number' the user sees, e.g. day 'tomorrow', number 2."
         ),
         "parameters": {
             "type": "object",
@@ -68,6 +72,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "task_id": {"type": "integer"},
                 "title": {"type": "string"},
+                "emoji": {"type": "string"},
                 "notes": {"type": "string"},
                 "due_date": {"type": ["string", "null"]},
                 "due_time": {"type": ["string", "null"]},
@@ -216,6 +221,17 @@ class ToolExecutor:
         # side effects the Telegram layer carries out after the reply is sent
         self.actions: list[dict] = []
 
+    async def _describe(self, tasks) -> list[dict]:
+        today = timeutil.local_now(self.user.timezone).date()
+        nums = await numbers_for(self.db, self.user.id, tasks, today)
+        out = []
+        for task in tasks:
+            d = task.as_dict(self.user.timezone)
+            if task.id in nums:
+                d["day"], d["number"] = nums[task.id]
+            out.append(d)
+        return out
+
     def _touch(self, *ids: int) -> None:
         for i in ids:
             if i not in self.touched:
@@ -255,6 +271,7 @@ class ToolExecutor:
                 raise ToolError(f"tasks[{i}] needs a title")
             prepared.append({
                 "title": str(t["title"]).strip()[:300],
+                "emoji": emoji_clean(t.get("emoji")),
                 "due_date": _check_date(t.get("due_date"), f"tasks[{i}].due_date"),
                 "due_time": _check_time(t.get("due_time"), f"tasks[{i}].due_time"),
                 "priority": _PRIORITY.get(t.get("priority") or "normal", 2),
@@ -268,10 +285,9 @@ class ToolExecutor:
             if remind_at:
                 await self.db.add_reminder(self.user.id, tid, remind_at)
             self._touch(tid)
-            task = await self.db.get_task(self.user.id, tid)
-            created.append(task.as_dict(self.user.timezone))  # type: ignore[union-attr]
+            created.append(await self.db.get_task(self.user.id, tid))
         self.changed = True
-        return {"created": created}
+        return {"created": await self._describe(created)}
 
     async def _t_list_tasks(self, args: dict) -> dict:
         scope = args.get("scope", "today")
@@ -300,8 +316,7 @@ class ToolExecutor:
         elif scope != "all":
             raise ToolError(f"unknown scope {scope!r}")
         tasks = await self.db.list_tasks(self.user.id, **kw)
-        return {"scope": scope, "count": len(tasks),
-                "tasks": [t.as_dict(self.user.timezone) for t in tasks]}
+        return {"scope": scope, "count": len(tasks), "tasks": await self._describe(tasks)}
 
     async def _t_update_task(self, args: dict) -> dict:
         tid = args.get("task_id")
@@ -318,13 +333,15 @@ class ToolExecutor:
             fields["due_time"] = _check_time(args["due_time"], "due_time")
         if "priority" in args:
             fields["priority"] = _PRIORITY.get(args["priority"], 2)
+        if emoji_clean(args.get("emoji")):
+            fields["emoji"] = emoji_clean(args.get("emoji"))
         if not fields:
             raise ToolError("nothing to update")
         await self.db.update_task(self.user.id, tid, **fields)
         self._touch(tid)
         self.changed = True
         task = await self.db.get_task(self.user.id, tid)
-        return {"updated": task.as_dict(self.user.timezone)}  # type: ignore[union-attr]
+        return {"updated": (await self._describe([task]))[0]}
 
     async def _bulk(self, args: dict, fn) -> dict:
         done, missing = [], []

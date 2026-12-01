@@ -25,6 +25,7 @@ from .config import Config
 from .db import Database, User
 from .llm import LLMError, LLMProvider
 from .simple_parser import parse_tasks
+from . import views
 from .transcribe import Transcriber
 
 log = logging.getLogger(__name__)
@@ -160,51 +161,53 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
 
     async def send_view(msg: Message, user: User, scope: str) -> None:
         today = timeutil.local_now(user.timezone).date()
-        show_day = True
         if scope == "today":
-            tasks = await db.list_tasks(user.id, date_from=today, date_to=today, include_overdue_before=today)
-            title, empty = "Today", "Nothing for today 🎉"
+            groups = [await views.group_for(db, user.id, today, today)]
+            empty = "🎉 <b>Nothing left for today.</b> Enjoy!"
         elif scope == "tomorrow":
-            d = today + timedelta(days=1)
-            tasks = await db.list_tasks(user.id, date_from=d, date_to=d)
-            title, empty, show_day = "Tomorrow", "Nothing planned for tomorrow.", False
+            groups = [await views.group_for(db, user.id, today + timedelta(days=1), today)]
+            empty = "🌅 Nothing planned for tomorrow yet."
         elif scope == "week":
             a, b = timeutil.week_bounds(today)
-            tasks = await db.list_tasks(user.id, date_from=a, date_to=b, include_overdue_before=today)
-            title, empty = "Next 7 days", "Nothing planned this week."
+            groups = await views.groups_for_range(db, user.id, a, b, today)
+            empty = "🗓 Nothing planned for the next 7 days."
         elif scope == "someday":
-            tasks = await db.list_tasks(user.id, include_undated=True)
-            title, empty = "No date", "No undated tasks."
+            groups = [await views.group_for(db, user.id, None, today)]
+            empty = "💭 No tasks without a date."
         else:
-            tasks = await db.list_tasks(user.id)
-            title, empty = "All open tasks", "No open tasks. Send me something to do!"
+            groups = await views.groups_for_range(db, user.id, today, None, today, include_someday=True)
+            empty = "✨ Your list is empty. Tell me what you need to do!"
         await msg.answer(
-            render.task_list(title, tasks, today, user.timezone, empty, show_day),
-            parse_mode=ParseMode.HTML, reply_markup=render.done_buttons(tasks),
+            render.grouped(groups, today, user.timezone, empty),
+            parse_mode=ParseMode.HTML, reply_markup=render.done_buttons(groups),
         )
 
     help_text = (
-        "<b>Send me what you need to do</b>, as text{voice}.\n"
+        "📝 <b>Just tell me what you need to do</b>{voice}.\n"
         "{ai}\n\n"
-        "/today: today and overdue\n"
-        "/tomorrow: tomorrow's tasks\n"
-        "/week: the next 7 days\n"
-        "/all: every open task\n"
-        "/someday: tasks without a date\n"
-        "/add &lt;text&gt;: add tasks without AI\n"
-        "/delete today | tomorrow | week | done | all | friday | 12 13: delete tasks "
-        "(also /remove)\n"
-        "/clear ...: the same, and also wipes the chat. /clear chat only wipes the screen\n"
-        "/settings: timezone, morning summary, reminder time\n"
-        "/forget: clear the conversation memory"
+        "<b>Lists</b>\n"
+        "📅 /today · today and overdue\n"
+        "🌅 /tomorrow · tomorrow\n"
+        "🗓 /week · the next 7 days\n"
+        "📋 /all · everything open\n"
+        "💭 /someday · no date\n\n"
+        "Tasks are numbered per day, so <i>today 2</i> or <i>tomorrow 1</i> points at one task.\n\n"
+        "<b>Clean up</b>\n"
+        "🗑 /delete today · tomorrow 2 · friday · done · all (also /remove)\n"
+        "🧹 /clear … the same, and wipes the chat · /clear chat only wipes it\n\n"
+        "<b>More</b>\n"
+        "➕ /add · add without AI\n"
+        "⚙️ /settings · timezone, morning summary, reminder time\n"
+        "🧠 /forget · reset the conversation memory"
     ).format(
-        voice=" or a voice message" if (transcriber and llm) else "",
+        voice=", by text or 🎙 voice" if (transcriber and llm) else "",
         ai=(
-            "Examples: <i>“call the dentist tomorrow, buy milk, finish the report by Friday”</i>, "
-            "<i>“remind me about those today at 5pm”</i>, <i>“what's left for this week?”</i>"
+            "<i>“call the dentist tomorrow at 3, buy milk, finish the report by Friday”</i>\n"
+            "<i>“remind me about those today at 5pm”</i>\n"
+            "<i>“what's left for this week?”</i> · <i>“tomorrow's 2 is done”</i>"
             if llm else
-            "Examples: <i>“buy milk tomorrow at 5pm”</i>, <i>“remind me to call mom friday 18:00”</i>. "
-            "One task per line. (Running without an AI key, so only simple English phrases are understood.)"
+            "<i>“buy milk tomorrow at 5pm”</i> · <i>“remind me to call mom friday 18:00”</i>\n"
+            "One task per line. (No AI key is set, so only simple English phrases are understood.)"
         ),
     )
 
@@ -212,8 +215,8 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
     async def cmd_start(msg: Message) -> None:
         user = await get_user(msg)
         await msg.answer(
-            f"Hi! I'm your to-do bot. Your timezone is <code>{escape(user.timezone)}</code> "
-            "(change it in /settings).\n\n" + help_text,
+            f"👋 <b>Hi {escape(msg.from_user.first_name or 'there')}!</b> I'm your to-do buddy.\n"  # type: ignore[union-attr]
+            f"🌍 Timezone: <code>{escape(user.timezone)}</code> (change it in /settings)\n\n" + help_text,
             parse_mode=ParseMode.HTML,
         )
 
@@ -318,8 +321,12 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
     async def ask_delete(msg: Message, user: User, label: str, ids: list[int], wipe: bool) -> None:
         pending[user.id] = (ids, wipe)
         extra = " and clear the chat" if wipe else ""
+        tasks = [t for t in [await db.get_task(user.id, i) for i in ids[:15]] if t]
+        today = timeutil.local_now(user.timezone).date()
+        listing = render.plain_list(tasks, today, user.timezone)
+        more = f"\n… and {len(ids) - 15} more" if len(ids) > 15 else ""
         await msg.answer(
-            f"Delete {plural(len(ids))} ({escape(label)}){extra}? This can not be undone.",
+            f"🗑 <b>Delete {plural(len(ids))}{extra}?</b>\n\n{listing}{more}\n\n<i>This can't be undone.</i>",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text=f"🗑 Yes, delete {len(ids)}", callback_data="clr:yes"),
@@ -346,7 +353,7 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
             await msg.answer(
                 f"I did not get that. Try <code>{cmd} today</code>, <code>tomorrow</code>, "
                 "<code>week</code>, <code>done</code>, <code>all</code>, <code>friday</code>, "
-                "<code>2026-12-24</code>, or task numbers like <code>12 13</code>."
+                "<code>2026-12-24</code>, or numbers like <code>2</code> (today) or <code>tomorrow 1 3</code>."
                 + (" <code>/clear chat</code> only wipes the screen." if wipe else ""),
                 parse_mode=ParseMode.HTML)
             return
@@ -417,8 +424,15 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
                     await db.add_reminder(user.id, tid, when)
             ids.append(tid)
         tasks = [t for t in [await db.get_task(user.id, i) for i in ids] if t]
+        nums = await views.numbers_for(db, user.id, tasks, now.date())
+        lines = []
+        for t in tasks:
+            day, n = nums.get(t.id, ("", 0))
+            where = f"  <i>({day} {n})</i>" if n else ""
+            lines.append("• " + render.task_line(t, None, now.date(), user.timezone, show_date=True) + where)
+        title = "✨ <b>Added</b>" if len(tasks) == 1 else f"✨ <b>Added {len(tasks)} tasks</b>"
         await msg.answer(
-            render.task_list("Added", tasks, now.date(), user.timezone, ""),
+            title + "\n\n" + "\n".join(lines),
             parse_mode=ParseMode.HTML,
             reply_markup=render.undo_button(ids[0]) if len(ids) == 1 else None,
         )
@@ -521,9 +535,10 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
         tz = user.timezone
         if action == "done":
             await db.complete_task(user.id, task_id)
-            await cb.answer(f"Done: {task.title}"[:190])
+            await cb.answer(f"🎉 Done: {task.title}"[:190])
             if cb.message:
-                await cb.message.answer(f"✅ <s>{escape(task.title)}</s>", parse_mode=ParseMode.HTML,
+                await cb.message.answer(f"🎉 Nice! <s>{task.emoji} {escape(task.title)}</s>",
+                                        parse_mode=ParseMode.HTML,
                                         reply_markup=render.undo_button(task_id))
         elif action == "undo":
             if task.status == "done":
@@ -537,7 +552,7 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
         elif action == "snz":
             when = timeutil.utcnow() + timedelta(hours=1)
             await db.add_reminder(user.id, task_id, when)
-            await cb.answer(f"I'll remind you at {timeutil.fmt_local(when, tz)}")
+            await cb.answer(f"⏰ I'll remind you at {timeutil.fmt_local(when, tz)}")
             if cb.message:
                 await cb.message.edit_reply_markup(reply_markup=None)
         elif action == "tmr":
@@ -546,7 +561,7 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
             await db.clear_reminders(user.id, task_id)
             when = timeutil.next_at(tomorrow, task.due_time or user.remind_time, tz)
             await db.add_reminder(user.id, task_id, when)
-            await cb.answer(f"Moved to tomorrow, reminder {timeutil.fmt_local(when, tz)}")
+            await cb.answer(f"➡️ Moved to tomorrow, reminder {timeutil.fmt_local(when, tz)}")
             if cb.message:
                 await cb.message.edit_reply_markup(reply_markup=None)
 

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from bot import render, timeutil
+from bot import render, timeutil, views
 from bot.agent import run_turn
 from bot.config import load_config
 from bot.db import Database
@@ -147,7 +147,7 @@ async def test_run_turn_records_history_with_ids(db, user):
     assert "[Now:" in llm.seen[-1]["content"]
     hist = await db.recent_history(1, 8)
     assert hist[0] == {"role": "user", "content": "water the plants"}
-    assert hist[1]["content"].endswith("[tasks involved: #1]")
+    assert hist[1]["content"].endswith("[internal ids of tasks involved: 1]")
 
 
 # ---- rendering ----------------------------------------------------------------
@@ -155,8 +155,9 @@ async def test_run_turn_records_history_with_ids(db, user):
 async def test_render_escapes_html(db, user):
     tid = await db.add_task(1, "<b>evil</b> & co")
     tasks = await db.list_tasks(1)
-    text = render.task_list("All", tasks, timeutil.local_now(TZ).date(), TZ, "")
-    assert "&lt;b&gt;evil&lt;/b&gt; &amp; co" in text and f"#{tid}" in text
+    today = timeutil.local_now(TZ).date()
+    text = render.grouped([views.Group(None, tasks)], today, TZ, "")
+    assert "&lt;b&gt;evil&lt;/b&gt; &amp; co" in text and "<b>1.</b>" in text
     assert render.done_buttons(tasks).inline_keyboard[0][0].callback_data == f"done:{tid}"
 
 
@@ -275,7 +276,11 @@ async def test_clear_scopes(db, user):
     assert ids((await tasks_for_scope(db, 1, TZ, "Tomorrow"))[1]) == [b]
     assert ids((await tasks_for_scope(db, 1, TZ, "done"))[1]) == [d]
     assert ids((await tasks_for_scope(db, 1, TZ, "all"))[1]) == sorted([a, b, c, d])
-    assert ids((await tasks_for_scope(db, 1, TZ, f"#{a} {b}"))[1]) == sorted([a, b])
+    # per-day numbers: today's list is [overdue c, today a]; tomorrow's is [b]
+    assert ids((await tasks_for_scope(db, 1, TZ, "2"))[1]) == [a]
+    assert ids((await tasks_for_scope(db, 1, TZ, "1 2"))[1]) == sorted([a, c])
+    assert ids((await tasks_for_scope(db, 1, TZ, "tomorrow 1"))[1]) == [b]
+    assert ids((await tasks_for_scope(db, 1, TZ, "tomorrow 9"))[1]) == []  # unknown numbers ignored
     weekday = (today + timedelta(days=1)).strftime("%A").lower()
     assert ids((await tasks_for_scope(db, 1, TZ, weekday))[1]) == [b]
     with pytest.raises(ScopeError):
@@ -309,3 +314,34 @@ async def test_chat_log(db):
     await db.log_message(5, 11)  # duplicates ignored
     assert await db.pop_chat_messages(5) == [10, 11]
     assert await db.pop_chat_messages(5) == []
+
+
+
+# ---- per-day numbers and emoji -------------------------------------------------
+
+async def test_numbers_restart_each_day(db, user):
+    today = timeutil.local_now(TZ).date()
+    t1 = await db.add_task(1, "Meeting with Sam", today.isoformat(), "10:00")
+    t2 = await db.add_task(1, "Buy burgers", today.isoformat())
+    t3 = await db.add_task(1, "Gym", (today + timedelta(days=1)).isoformat())
+    tasks = await db.list_tasks(1)
+    nums = await views.numbers_for(db, 1, tasks, today)
+    assert nums[t1] == ("today", 1) and nums[t2] == ("today", 2) and nums[t3] == ("tomorrow", 1)
+
+    groups = await views.groups_for_range(db, 1, today, None, today, include_someday=True)
+    text = render.grouped(groups, today, TZ, "")
+    assert "Today" in text and "Tomorrow" in text
+    assert text.count("<b>1.</b>") == 2  # numbering restarts for tomorrow
+
+
+async def test_emoji_guess_and_ai_choice(db, user):
+    from bot.emoji import clean, guess
+
+    assert guess("Buy a burger") == "🍔" and guess("Team meeting") == "👥" and guess("xyz") == "📌"
+    assert clean("🍔") == "🍔" and clean("burger") is None and clean("") is None
+    ex = ToolExecutor(db, user)
+    out, err = await ex.run("add_tasks", {"tasks": [{"title": "Lunch with Ana", "emoji": "🥗"},
+                                                    {"title": "Dentist"}]})
+    created = json.loads(out)["created"]
+    assert not err and created[0]["emoji"] == "🥗" and created[1]["emoji"] == "🦷"
+    assert created[0]["day"] == "someday" and created[0]["number"] == 1

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import aiosqlite
 
 from . import timeutil
+from .emoji import guess as guess_emoji
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -92,10 +93,12 @@ class Task:
     priority: int
     status: str
     reminders: list[str]  # UTC ISO strings of pending reminders
+    emoji: str = "📌"
 
     def as_dict(self, tz: str) -> dict:
         d = {
             "id": self.id,
+            "emoji": self.emoji,
             "title": self.title,
             "due_date": self.due_date,
             "due_time": self.due_time,
@@ -125,7 +128,15 @@ class Database:
         await self.conn.execute("PRAGMA foreign_keys = ON")
         await self.conn.execute("PRAGMA journal_mode = WAL")
         await self.conn.executescript(SCHEMA)
+        await self._migrate()
         await self.conn.commit()
+
+    async def _migrate(self) -> None:
+        """Small in-place upgrades for databases created by older versions."""
+        cur = await self.c.execute("PRAGMA table_info(tasks)")
+        cols = {r["name"] for r in await cur.fetchall()}
+        if "emoji" not in cols:
+            await self.c.execute("ALTER TABLE tasks ADD COLUMN emoji TEXT")
 
     async def close(self) -> None:
         if self.conn:
@@ -192,11 +203,12 @@ class Database:
         due_time: str | None = None,
         priority: int = 2,
         notes: str | None = None,
+        emoji: str | None = None,
     ) -> int:
         cur = await self.c.execute(
-            "INSERT INTO tasks (user_id, title, notes, due_date, due_time, priority, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (user_id, title, notes, due_date, due_time, priority,
+            "INSERT INTO tasks (user_id, title, notes, due_date, due_time, priority, emoji, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, title, notes, due_date, due_time, priority, emoji or guess_emoji(title),
              timeutil.to_iso_utc(timeutil.utcnow())),
         )
         await self.c.commit()
@@ -225,6 +237,7 @@ class Database:
             id=row["id"], user_id=row["user_id"], title=row["title"], notes=row["notes"],
             due_date=row["due_date"], due_time=row["due_time"], priority=row["priority"],
             status=row["status"], reminders=[],
+            emoji=row["emoji"] or guess_emoji(row["title"]),
         )
 
     async def get_task(self, user_id: int, task_id: int) -> Task | None:
@@ -281,7 +294,7 @@ class Database:
         return await self._attach_reminders(tasks)
 
     async def update_task(self, user_id: int, task_id: int, **fields) -> bool:
-        allowed = {"title", "notes", "due_date", "due_time", "priority", "status", "completed_at"}
+        allowed = {"title", "notes", "due_date", "due_time", "priority", "status", "completed_at", "emoji"}
         sets = {k: v for k, v in fields.items() if k in allowed}
         if not sets:
             return False
@@ -332,7 +345,8 @@ class Database:
 
     async def due_reminders(self, now: datetime) -> list[aiosqlite.Row]:
         cur = await self.c.execute(
-            "SELECT r.id AS reminder_id, r.task_id, r.user_id, t.title, t.status, u.chat_id, u.timezone "
+            "SELECT r.id AS reminder_id, r.task_id, r.user_id, t.title, t.emoji, t.due_date, t.due_time, "
+            "t.status, u.chat_id, u.timezone "
             "FROM reminders r JOIN tasks t ON t.id = r.task_id JOIN users u ON u.id = r.user_id "
             "WHERE r.sent = 0 AND r.remind_at <= ? ORDER BY r.remind_at",
             (timeutil.to_iso_utc(now),),

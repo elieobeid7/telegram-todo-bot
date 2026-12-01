@@ -20,6 +20,7 @@ Bot:  • #12 Call the dentist
 
 - **Free text in any language**: several tasks in one message are split into separate tasks, with dates like "tomorrow", "Friday" or "in 2 hours" worked out in your timezone.
 - **Voice messages**: transcribed and handled like text. The audio is kept in memory only and discarded right after transcription; nothing is written to disk.
+- **Lively lists**: every task gets a fitting emoji (🍔, 👥, 🦷, 💪…), tasks are grouped by day and numbered from 1 each day, so "tomorrow 2" always points at one task.
 - **Reminders** with buttons: ✅ Done, ⏰ +1h, ➡️ Tomorrow.
 - **Morning summary** of today's and overdue tasks at a time you choose.
 - **Clean up by command or voice**: delete a day's tasks, finished ones or everything, and wipe the chat in one go.
@@ -38,7 +39,7 @@ Bot:  • #12 Call the dentist
 | `/all` | Every open task |
 | `/someday` | Tasks without a date |
 | `/add <text>` | Add tasks with the simple parser (no AI) |
-| `/delete <what>` | Delete tasks after a Yes/Cancel confirmation. `<what>` is `today`, `tomorrow`, `week`, `overdue`, `done`, `all`, a weekday, a date (`2026-12-24`) or task numbers (`12 13`). Same as `/remove` |
+| `/delete <what>` | Delete tasks after a Yes/Cancel confirmation. `<what>` is `today`, `tomorrow`, `week`, `overdue`, `done`, `all`, a weekday, a date (`2026-12-24`) or per-day numbers (`2`, `tomorrow 1 3`). Same as `/remove` |
 | `/clear <what>` | Same as `/delete`, and also wipes the chat. `/clear chat` only wipes the screen |
 | `/settings` | Show settings |
 | `/tz <Area/City>` | Set your timezone, e.g. `/tz Europe/Berlin` |

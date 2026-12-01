@@ -13,6 +13,7 @@ from aiogram.types import Message
 
 from . import timeutil
 from .db import Database, Task
+from .views import resolve_refs
 
 log = logging.getLogger(__name__)
 
@@ -66,10 +67,10 @@ async def tasks_for_scope(db: Database, user_id: int, tz: str, arg: str) -> tupl
     arg = arg.strip().lower()
     today = timeutil.local_now(tz).date()
 
-    ids = [int(x) for x in re.findall(r"#?(\d+)\b", arg)] if re.fullmatch(r"[#\d,\s]+", arg) else []
-    if ids:
-        tasks = [t for t in [await db.get_task(user_id, i) for i in dict.fromkeys(ids)] if t]
-        return "those tasks", tasks
+    # per-day numbers: "2", "2 3", "tomorrow 1", "friday 1,3"
+    refs = await resolve_refs(db, user_id, arg, today)
+    if refs is not None:
+        return refs
 
     def day(d: date, label: str):
         return label, db.list_tasks(user_id, date_from=d, date_to=d, status=None)
