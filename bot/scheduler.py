@@ -71,6 +71,7 @@ async def run_scheduler(bot: Bot, db: Database, stop: asyncio.Event) -> None:
         try:
             await send_due_reminders(bot, db)
             await send_digests(bot, db)
+            await db.prune_chat_log()
         except Exception:
             log.exception("scheduler tick failed")
         try:

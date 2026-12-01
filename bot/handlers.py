@@ -15,10 +15,12 @@ from typing import Any, Awaitable, Callable
 from aiogram import BaseMiddleware, Bot, F, Router
 from aiogram.enums import ChatAction, ParseMode
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import CallbackQuery, Message, TelegramObject
+from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message,
+                           TelegramObject)
 
 from . import render, timeutil
 from .agent import run_turn
+from .cleanup import ScopeError, tasks_for_scope, wipe_chat
 from .config import Config
 from .db import Database, User
 from .llm import LLMError, LLMProvider
@@ -79,6 +81,8 @@ class AccessMiddleware(BaseMiddleware):
         if user is None:
             return None
         if await self.is_allowed(user.id):
+            if isinstance(event, Message) and event.chat.type == "private":
+                await self.db.log_message(event.chat.id, event.message_id)
             return await handler(event, data)
         if isinstance(event, CallbackQuery):
             await event.answer("Send the password first.")
@@ -188,6 +192,8 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
         "/all: every open task\n"
         "/someday: tasks without a date\n"
         "/add &lt;text&gt;: add tasks without AI\n"
+        "/clear today | tomorrow | week | done | all | friday | 12 13: delete tasks and "
+        "wipe the chat (same as /delete and /remove). /clear chat only wipes the screen\n"
         "/settings: timezone, morning summary, reminder time\n"
         "/forget: clear the conversation memory"
     ).format(
@@ -286,6 +292,92 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
         await db.clear_history(user.id)
         await msg.answer("Conversation memory cleared. Your tasks are untouched.")
 
+    # ---- clearing ------------------------------------------------------------
+
+    pending_clear: dict[int, list[int]] = {}  # user id -> task ids awaiting "Yes"
+
+    clear_menu = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Today", callback_data="clr:s:today"),
+         InlineKeyboardButton(text="Tomorrow", callback_data="clr:s:tomorrow"),
+         InlineKeyboardButton(text="Week", callback_data="clr:s:week")],
+        [InlineKeyboardButton(text="Done tasks", callback_data="clr:s:done"),
+         InlineKeyboardButton(text="All tasks", callback_data="clr:s:all")],
+        [InlineKeyboardButton(text="🧹 Only the chat", callback_data="clr:chat")],
+    ])
+
+    def plural(n: int) -> str:
+        return f"{n} task" + ("" if n == 1 else "s")
+
+    async def ask_clear(msg: Message, user: User, label: str, ids: list[int]) -> None:
+        pending_clear[user.id] = ids
+        await msg.answer(
+            f"Delete {plural(len(ids))} ({escape(label)})? This can not be undone.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text=f"🗑 Yes, delete {len(ids)}", callback_data="clr:yes"),
+                InlineKeyboardButton(text="Cancel", callback_data="clr:no"),
+            ]]),
+        )
+
+    async def start_clear(msg: Message, user: User, arg: str) -> None:
+        arg = arg.strip().lower()
+        if not arg:
+            await msg.answer("What should I clear? Deleting tasks also wipes the chat.",
+                             reply_markup=clear_menu)
+            return
+        if arg in ("chat", "screen", "messages"):
+            await wipe_chat(msg.bot, db, msg.chat.id)  # type: ignore[arg-type]
+            await msg.answer("🧹 Chat cleared. Your tasks are kept: /today")
+            return
+        try:
+            label, tasks = await tasks_for_scope(db, user.id, user.timezone, arg)
+        except ScopeError:
+            await msg.answer(
+                "I did not get that. Try <code>/clear today</code>, <code>tomorrow</code>, "
+                "<code>week</code>, <code>done</code>, <code>all</code>, <code>friday</code>, "
+                "<code>2026-12-24</code>, task numbers like <code>12 13</code>, or <code>/clear chat</code>.",
+                parse_mode=ParseMode.HTML)
+            return
+        if not tasks:
+            await msg.answer(f"There are no {label} to delete.")
+            return
+        await ask_clear(msg, user, label, [t.id for t in tasks])
+
+    @router.message(Command("clear", "delete", "remove"))
+    async def cmd_clear(msg: Message, command: CommandObject) -> None:
+        await start_clear(msg, await get_user(msg), command.args or "")
+
+    @router.callback_query(F.data.startswith("clr:"))
+    async def on_clear_button(cb: CallbackQuery) -> None:
+        user = await db.get_user(cb.from_user.id)
+        msg = cb.message
+        if not user or not isinstance(msg, Message):
+            await cb.answer()
+            return
+        data = cb.data or ""
+        if data.startswith("clr:s:"):
+            await cb.answer()
+            await start_clear(msg, user, data[6:])
+        elif data == "clr:chat":
+            await cb.answer()
+            await start_clear(msg, user, "chat")
+        elif data == "clr:no":
+            pending_clear.pop(user.id, None)
+            await cb.answer("Cancelled")
+            await msg.edit_text("Cancelled, nothing was deleted.")
+        elif data == "clr:yes":
+            ids = pending_clear.pop(user.id, None)
+            if not ids:
+                await cb.answer("This expired, please run /clear again.", show_alert=True)
+                return
+            deleted = 0
+            for tid in ids:
+                deleted += bool(await db.delete_task(user.id, tid))
+            await db.clear_history(user.id)  # old replies mention the deleted ids
+            await cb.answer(f"Deleted {deleted}")
+            await wipe_chat(msg.bot, db, msg.chat.id)  # type: ignore[arg-type]
+            await msg.answer(f"🧹 Deleted {plural(deleted)} and cleared the chat. /all")
+
     # ---- adding tasks ------------------------------------------------------
 
     async def add_simple(msg: Message, user: User, text: str) -> None:
@@ -324,7 +416,7 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
             return
         await msg.bot.send_chat_action(msg.chat.id, ChatAction.TYPING)  # type: ignore[union-attr]
         try:
-            reply, _ = await run_turn(db, llm, user, text, cfg.history_turns)
+            reply, executor = await run_turn(db, llm, user, text, cfg.history_turns)
         except LLMError as exc:
             await msg.answer(f"⚠️ {exc}\nYou can still use /add, /today and the buttons.")
             return
@@ -334,6 +426,11 @@ def setup_router(cfg: Config, db: Database, llm: LLMProvider | None, transcriber
             return
         for chunk in render.split_message(reply):
             await msg.answer(chunk, parse_mode=None)
+        for action in executor.actions:
+            if action["type"] == "confirm_clear":
+                await ask_clear(msg, user, action["label"], action["ids"])
+            elif action["type"] == "wipe_chat":
+                await wipe_chat(msg.bot, db, msg.chat.id)  # type: ignore[arg-type]
 
     @router.message(F.text & ~F.text.startswith("/"))
     async def on_text(msg: Message) -> None:

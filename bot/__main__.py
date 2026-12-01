@@ -14,6 +14,7 @@ from aiogram.enums import ParseMode
 from aiogram.types import BotCommand
 from aiohttp import web
 
+from .cleanup import TrackSentMessages
 from .config import ConfigError, load_config
 from .db import Database
 from .handlers import setup_router
@@ -30,6 +31,7 @@ COMMANDS = [
     BotCommand(command="all", description="All open tasks"),
     BotCommand(command="someday", description="Tasks without a date"),
     BotCommand(command="add", description="Add tasks without AI"),
+    BotCommand(command="clear", description="Delete tasks and wipe the chat"),
     BotCommand(command="settings", description="Timezone, summary, reminders"),
     BotCommand(command="forget", description="Clear conversation memory"),
     BotCommand(command="help", description="How to use the bot"),
@@ -69,6 +71,7 @@ async def main() -> None:
                     "the bot will only reply with the sender's user id")
 
     bot = Bot(cfg.telegram_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot.session.middleware(TrackSentMessages(db))  # remembers message ids for /clear
     dp = Dispatcher()
     dp.include_router(setup_router(cfg, db, llm, transcriber))
 

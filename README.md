@@ -22,6 +22,7 @@ Bot:  • #12 Call the dentist
 - **Voice messages**: transcribed and handled like text. The audio is kept in memory only and discarded right after transcription; nothing is written to disk.
 - **Reminders** with buttons: ✅ Done, ⏰ +1h, ➡️ Tomorrow.
 - **Morning summary** of today's and overdue tasks at a time you choose.
+- **Clean up by command or voice**: delete a day's tasks, finished ones or everything, and wipe the chat in one go.
 - **Follows the conversation**: "remind me about those", "move the dentist one to Monday", "I finished the first two".
 - **Works without AI**: with no API key, commands, buttons, reminders and simple English phrases ("buy milk tomorrow at 5pm") still work.
 - **Anthropic (Claude) or OpenAI**, or any OpenAI-compatible server.
@@ -37,11 +38,16 @@ Bot:  • #12 Call the dentist
 | `/all` | Every open task |
 | `/someday` | Tasks without a date |
 | `/add <text>` | Add tasks with the simple parser (no AI) |
+| `/clear <what>` | Delete tasks after a Yes/Cancel confirmation, then wipe the chat. `<what>` is `today`, `tomorrow`, `week`, `overdue`, `done`, `all`, a weekday, a date (`2026-12-24`) or task numbers (`12 13`). `/clear chat` only wipes the screen. Same as `/delete` and `/remove` |
 | `/settings` | Show settings |
 | `/tz <Area/City>` | Set your timezone, e.g. `/tz Europe/Berlin` |
 | `/digest 08:00` or `/digest off` | Morning summary time |
 | `/remindtime 09:00` | Default time for reminders without a time |
 | `/forget` | Clear the conversation memory (tasks stay) |
+
+With an AI key, everything above also works by voice or plain text: "show me this week", "delete tomorrow's tasks", "clear the chat", "set my morning summary to 7". Deleting always asks for confirmation first.
+
+Telegram only lets bots delete messages younger than 48 hours, so older messages stay on screen after a clear.
 
 ## Setup
 

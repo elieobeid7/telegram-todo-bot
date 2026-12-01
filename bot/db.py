@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import aiosqlite
@@ -53,6 +53,14 @@ CREATE TABLE IF NOT EXISTS history (
     created_at TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_history_user ON history(user_id, id);
+
+-- message ids shown in each chat, so /clear can wipe the screen
+CREATE TABLE IF NOT EXISTS chat_log (
+    chat_id    INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    created_at TEXT    NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
 
 CREATE TABLE IF NOT EXISTS access (
     user_id      INTEGER PRIMARY KEY,
@@ -333,6 +341,33 @@ class Database:
 
     async def mark_reminder_sent(self, reminder_id: int) -> None:
         await self.c.execute("UPDATE reminders SET sent = 1 WHERE id = ?", (reminder_id,))
+        await self.c.commit()
+
+    # ---- chat log (for wiping the screen) -------------------------------------
+
+    async def log_message(self, chat_id: int, message_id: int) -> None:
+        await self.c.execute(
+            "INSERT OR IGNORE INTO chat_log (chat_id, message_id, created_at) VALUES (?, ?, ?)",
+            (chat_id, message_id, timeutil.to_iso_utc(timeutil.utcnow())),
+        )
+        await self.c.commit()
+
+    async def pop_chat_messages(self, chat_id: int) -> list[int]:
+        """Return and forget the chat's logged message ids. Telegram only lets
+        bots delete messages younger than 48 hours, so older ones are dropped."""
+        cutoff = timeutil.to_iso_utc(timeutil.utcnow() - timedelta(hours=48))
+        cur = await self.c.execute(
+            "SELECT message_id FROM chat_log WHERE chat_id = ? AND created_at >= ? ORDER BY message_id",
+            (chat_id, cutoff),
+        )
+        ids = [r["message_id"] for r in await cur.fetchall()]
+        await self.c.execute("DELETE FROM chat_log WHERE chat_id = ?", (chat_id,))
+        await self.c.commit()
+        return ids
+
+    async def prune_chat_log(self) -> None:
+        cutoff = timeutil.to_iso_utc(timeutil.utcnow() - timedelta(hours=48))
+        await self.c.execute("DELETE FROM chat_log WHERE created_at < ?", (cutoff,))
         await self.c.commit()
 
     # ---- access (password) -------------------------------------------------

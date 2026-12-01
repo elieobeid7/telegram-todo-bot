@@ -142,8 +142,8 @@ class FakeLLM:
 
 async def test_run_turn_records_history_with_ids(db, user):
     llm = FakeLLM()
-    reply, changed = await run_turn(db, llm, user, "water the plants", 8)
-    assert reply == "Added #1 Water plants" and changed
+    reply, ex = await run_turn(db, llm, user, "water the plants", 8)
+    assert reply == "Added #1 Water plants" and ex.changed
     assert "[Now:" in llm.seen[-1]["content"]
     hist = await db.recent_history(1, 8)
     assert hist[0] == {"role": "user", "content": "water the plants"}
@@ -175,6 +175,7 @@ def test_parser_ignores_weekday_lookalikes():
 class FakeMsg:
     def __init__(self, text, uid=42):
         self.text = text
+        self.message_id = 1
         self.from_user = type("U", (), {"id": uid})()
         self.chat = type("C", (), {"type": "private", "id": uid})()
         self.answers, self.deleted = [], False
@@ -255,3 +256,54 @@ def test_password_normalization_handles_phone_keyboards():
     assert normalize_password(" abc–123​ ") == "abc-123"  # en dash, zero-width space
     assert normalize_password("abc—123") == "abc-123"  # em dash
     assert normalize_password("ａｂｃ-123") == "abc-123"  # full-width letters
+
+
+# ---- clearing ------------------------------------------------------------------
+
+async def test_clear_scopes(db, user):
+    from bot.cleanup import ScopeError, tasks_for_scope
+
+    today = timeutil.local_now(TZ).date()
+    a = await db.add_task(1, "today", today.isoformat())
+    b = await db.add_task(1, "tomorrow", (today + timedelta(days=1)).isoformat())
+    c = await db.add_task(1, "overdue", (today - timedelta(days=2)).isoformat())
+    d = await db.add_task(1, "undated")
+    await db.complete_task(1, d)
+
+    ids = lambda ts: sorted(t.id for t in ts)
+    assert ids((await tasks_for_scope(db, 1, TZ, "today"))[1]) == sorted([a, c])
+    assert ids((await tasks_for_scope(db, 1, TZ, "Tomorrow"))[1]) == [b]
+    assert ids((await tasks_for_scope(db, 1, TZ, "done"))[1]) == [d]
+    assert ids((await tasks_for_scope(db, 1, TZ, "all"))[1]) == sorted([a, b, c, d])
+    assert ids((await tasks_for_scope(db, 1, TZ, f"#{a} {b}"))[1]) == sorted([a, b])
+    weekday = (today + timedelta(days=1)).strftime("%A").lower()
+    assert ids((await tasks_for_scope(db, 1, TZ, weekday))[1]) == [b]
+    with pytest.raises(ScopeError):
+        await tasks_for_scope(db, 1, TZ, "banana")
+
+
+async def test_clear_tool_only_asks_for_confirmation(db, user):
+    await db.add_task(1, "x", timeutil.local_now(TZ).date().isoformat())
+    ex = ToolExecutor(db, user)
+    out, err = await ex.run("clear_tasks", {"scope": "today"})
+    assert not err and json.loads(out)["matched"] == 1
+    assert ex.actions[0]["type"] == "confirm_clear"
+    assert len(await db.list_tasks(1)) == 1  # nothing deleted before the user taps Yes
+
+
+async def test_settings_tool(db, user):
+    ex = ToolExecutor(db, user)
+    _, err = await ex.run("update_settings", {"digest_time": "07:30", "timezone": "Europe/Paris"})
+    assert not err
+    u = await db.get_user(1)
+    assert (u.digest_time, u.timezone) == ("07:30", "Europe/Paris")
+    _, err = await ex.run("update_settings", {"timezone": "Mars/Base"})
+    assert err
+
+
+async def test_chat_log(db):
+    await db.log_message(5, 10)
+    await db.log_message(5, 11)
+    await db.log_message(5, 11)  # duplicates ignored
+    assert await db.pop_chat_messages(5) == [10, 11]
+    assert await db.pop_chat_messages(5) == []

@@ -129,6 +129,41 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "clear_tasks",
+        "description": (
+            "Delete a whole group of tasks, e.g. when the user says 'delete/clear today's tasks', "
+            "'clear everything', 'remove the done ones'. The user gets Yes/Cancel buttons to confirm; "
+            "nothing is deleted until they tap Yes, so tell them to confirm. scope is one of: today, "
+            "tomorrow, week, overdue, done, someday, all, a weekday name, a date YYYY-MM-DD, or task ids "
+            "like '12 13'."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"scope": {"type": "string"}},
+            "required": ["scope"],
+        },
+    },
+    {
+        "name": "clear_screen",
+        "description": "Delete the recent messages from the chat screen (tasks are kept). For 'clear the chat/screen'.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "update_settings",
+        "description": (
+            "Change the user's settings: timezone (IANA name like 'Europe/Paris'), digest_time (HH:MM for "
+            "the morning summary, or 'off'), remind_time (HH:MM default reminder time)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "timezone": {"type": "string"},
+                "digest_time": {"type": "string"},
+                "remind_time": {"type": "string"},
+            },
+        },
+    },
+    {
         "name": "cancel_reminders",
         "description": "Cancel all pending reminders for the given tasks.",
         "parameters": {
@@ -178,6 +213,8 @@ class ToolExecutor:
         self.user = user
         self.touched: list[int] = []
         self.changed = False
+        # side effects the Telegram layer carries out after the reply is sent
+        self.actions: list[dict] = []
 
     def _touch(self, *ids: int) -> None:
         for i in ids:
@@ -342,3 +379,41 @@ class ToolExecutor:
             scheduled.append({"task_id": tid, "remind_at": timeutil.fmt_local(when, self.user.timezone)})
         self.changed = True
         return {"scheduled": scheduled}
+
+    async def _t_clear_tasks(self, args: dict) -> dict:
+        from ..cleanup import ScopeError, tasks_for_scope
+
+        scope = str(args.get("scope", "")).strip()
+        try:
+            label, tasks = await tasks_for_scope(self.db, self.user.id, self.user.timezone, scope)
+        except ScopeError:
+            raise ToolError(f"unknown scope {scope!r}") from None
+        if not tasks:
+            return {"matched": 0, "note": f"no {label} to delete"}
+        self.actions.append({"type": "confirm_clear", "label": label, "ids": [t.id for t in tasks]})
+        return {"matched": len(tasks), "label": label,
+                "status": "waiting for the user to tap Yes on the confirmation buttons"}
+
+    async def _t_clear_screen(self, args: dict) -> dict:
+        self.actions.append({"type": "wipe_chat"})
+        return {"status": "the chat will be cleared after this reply"}
+
+    async def _t_update_settings(self, args: dict) -> dict:
+        fields: dict = {}
+        if args.get("timezone"):
+            if not timeutil.is_valid_tz(args["timezone"]):
+                raise ToolError(f"unknown timezone {args['timezone']!r}")
+            fields["timezone"] = args["timezone"]
+            fields["last_digest_date"] = timeutil.local_now(args["timezone"]).date().isoformat()
+        if args.get("digest_time"):
+            v = str(args["digest_time"]).strip().lower()
+            fields["digest_time"] = None if v in ("off", "none", "no") else _check_time(v, "digest_time")
+        if args.get("remind_time"):
+            fields["remind_time"] = _check_time(args["remind_time"], "remind_time")
+        if not fields:
+            raise ToolError("nothing to change")
+        await self.db.update_user(self.user.id, **fields)
+        for k, v in fields.items():
+            if hasattr(self.user, k):
+                setattr(self.user, k, v)
+        return {"updated": {k: v for k, v in fields.items() if k != "last_digest_date"}}

@@ -35,6 +35,7 @@ default reminder time on that day if it is still in the future, otherwise pick t
 next full hour at least 30 minutes from now. Say which time you chose.
 - To answer "what's for today/tomorrow/this week", call list_tasks; don't answer \
 from memory.
+- The user may speak commands instead of typing them: "show today" / "what's on this week" means list_tasks; "delete/clear today's tasks", "clear everything" means clear_tasks (it asks the user to confirm); "clear the chat/screen" means clear_screen; "set my morning summary to 7", "I'm in Paris now" means update_settings.
 - Only delete tasks when the user clearly says delete/remove. "Done", "finished", \
 "did it" means complete_tasks.
 - If the message is not about tasks (a greeting, a question about you), answer \
@@ -59,8 +60,10 @@ def _context_header(user: User) -> str:
     )
 
 
-async def run_turn(db: Database, llm: LLMProvider, user: User, text: str, history_turns: int) -> tuple[str, bool]:
-    """Returns (reply, tasks_changed)."""
+async def run_turn(db: Database, llm: LLMProvider, user: User, text: str,
+                   history_turns: int) -> tuple[str, ToolExecutor]:
+    """Returns (reply, executor); executor.actions lists follow-ups for the
+    Telegram layer (confirmation buttons, wiping the chat)."""
     history = await db.recent_history(user.id, history_turns)
     executor = ToolExecutor(db, user)
     messages = [*history, {"role": "user", "content": f"{_context_header(user)}\n{text}"}]
@@ -73,4 +76,4 @@ async def run_turn(db: Database, llm: LLMProvider, user: User, text: str, histor
         # lets the next turn resolve "those" even if the reply didn't list ids
         stored += "\n[tasks involved: " + " ".join(f"#{i}" for i in executor.touched) + "]"
     await db.add_history(user.id, "assistant", stored)
-    return reply, executor.changed
+    return reply, executor
