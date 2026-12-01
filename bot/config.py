@@ -129,12 +129,12 @@ def load_config() -> Config:
         anthropic_effort=_get("ANTHROPIC_EFFORT", "low"),
         openai_api_key=openai_key,
         openai_base_url=openai_base,
-        openai_model=_get("OPENAI_MODEL", "gpt-5-mini"),
+        openai_model=_get("OPENAI_MODEL", "gpt-5.4-mini"),
         # Voice falls back to the OpenAI key; set TRANSCRIBE_* to use any
         # OpenAI-compatible speech-to-text service instead (e.g. Groq).
         transcribe_api_key=_get("TRANSCRIBE_API_KEY") or openai_key,
         transcribe_base_url=_get("TRANSCRIBE_BASE_URL") or openai_base,
-        transcribe_model=_get("TRANSCRIBE_MODEL", "gpt-4o-transcribe"),
+        transcribe_model=_get("TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe"),
         default_timezone=tz,
         default_digest_time=_get("DEFAULT_DIGEST_TIME", "08:00"),
         default_remind_time=_get("DEFAULT_REMIND_TIME", "09:00"),

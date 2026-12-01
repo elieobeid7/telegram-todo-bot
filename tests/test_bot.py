@@ -211,7 +211,10 @@ async def test_password_flow(monkeypatch, db):
     monkeypatch.setattr(handlers, "Message", FakeMsg)  # let the middleware treat FakeMsg as a message
     mw = handlers.AccessMiddleware(_cfg(monkeypatch), db)
 
-    m = FakeMsg("hello")
+    m = FakeMsg("hello")  # first contact: asked for the password, not counted as a wrong try
+    assert await _send(mw, m) == [] and "send the access password" in m.answers[0] and not m.deleted
+
+    m = FakeMsg("hello again")
     assert await _send(mw, m) == [] and "Wrong password" in m.answers[0] and m.deleted
 
     m = FakeMsg("correct horse battery")
@@ -230,7 +233,7 @@ async def test_password_lockout(monkeypatch, db):
 
     monkeypatch.setattr(handlers, "Message", FakeMsg)
     mw = handlers.AccessMiddleware(_cfg(monkeypatch), db)
-    for _ in range(handlers.MAX_PASSWORD_FAILURES):
+    for _ in range(handlers.MAX_PASSWORD_FAILURES + 1):  # +1: first contact is not counted
         await _send(mw, FakeMsg("guess"))
     m = FakeMsg("correct horse battery")
     await _send(mw, m)

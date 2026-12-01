@@ -94,7 +94,11 @@ class AccessMiddleware(BaseMiddleware):
             return
 
         text = (msg.text or "").strip()
-        if not text or text.startswith("/"):
+        password_ok = bool(text) and hmac.compare_digest(text.encode(), self.cfg.access_password.encode())
+        if not password_ok and (access is None or not text or text.startswith("/")):
+            # first contact, or a command/voice: ask, don't count it as a wrong try
+            if access is None:
+                await self.db.touch_access(user_id)
             await msg.answer("🔒 This bot is private. Please send the access password.")
             return
 
@@ -104,7 +108,7 @@ class AccessMiddleware(BaseMiddleware):
         except Exception:
             pass
 
-        if hmac.compare_digest(text.encode(), self.cfg.access_password.encode()):
+        if password_ok:
             await self.db.grant_access(user_id, self.tag)
             log.info("user %s unlocked the bot with the password", user_id)
             await msg.answer("🔓 Access granted. Send /start to begin.")

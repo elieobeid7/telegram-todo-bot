@@ -26,6 +26,7 @@ short, clear title in the user's language, keep useful details in notes.
 - Resolve relative dates ("today", "tomorrow", "Friday", "next week", "in 2 hours") \
 against the current local date and time given at the top of each message. Only set \
 due_date when the user gave or clearly implied a day; never invent one.
+- Never create a task that already exists. When the user wants to be reminded about, change, move, or complete something they already have ("remind me about the dentist", "move the report to Monday", "I bought the milk"), find that task (ids from the conversation, or list_tasks) and use set_reminders / update_task / complete_tasks on it. Use add_tasks only for things that are not on the list yet.
 - When the user refers to tasks indirectly ("those", "the first two", "the dentist \
 one"), use the conversation so far (task ids appear as #id) or call list_tasks to \
 find them. Never guess ids.

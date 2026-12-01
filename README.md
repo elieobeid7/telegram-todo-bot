@@ -131,8 +131,8 @@ All settings are environment variables; see [`.env.example`](.env.example) for t
 | `LLM_PROVIDER` | `auto` | `auto`, `anthropic`, `openai` or `none` |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | `claude-haiku-5-5` is cheaper and fine for most lists |
 | `ANTHROPIC_EFFORT` | `low` | `low`, `medium`, `high` |
-| `OPENAI_MODEL` | `gpt-5-mini` | Any chat model with function calling |
-| `TRANSCRIBE_MODEL` | `gpt-4o-transcribe` | E.g. `whisper-1`, or `whisper-large-v3` on Groq |
+| `OPENAI_MODEL` | `gpt-5.4-mini` | Any chat model with function calling |
+| `TRANSCRIBE_MODEL` | `gpt-4o-mini-transcribe` | E.g. `gpt-4o-transcribe`, `whisper-1`, or `whisper-large-v3` on Groq |
 | `DEFAULT_TIMEZONE` | `UTC` | IANA name; each user can change theirs with `/tz` |
 | `WEBHOOK_URL` | empty | Empty = polling |
 

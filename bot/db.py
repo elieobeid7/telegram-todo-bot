@@ -370,6 +370,11 @@ class Database:
         await self.c.commit()
         return locked
 
+    async def touch_access(self, user_id: int) -> None:
+        """Remember that this user has been asked for the password."""
+        await self.c.execute("INSERT OR IGNORE INTO access (user_id) VALUES (?)", (user_id,))
+        await self.c.commit()
+
     # ---- conversation history ---------------------------------------------
 
     async def add_history(self, user_id: int, role: str, content: str) -> None:
